@@ -48,18 +48,24 @@ The fix: the completion check now reads with `AsNoTracking()`, which forces a re
 
 ## Running locally
 
-You need the .NET 10 SDK, SQL Server LocalDB, and a running RabbitMQ. RabbitMQ ran inside WSL2 Ubuntu for this project (no Docker needed):
+You need the .NET 10 SDK, SQL Server LocalDB, and a running RabbitMQ broker on `localhost:5672`.
 
+**Option 1 — Native Windows install (recommended):**
+1. Install **Erlang/OTP 27+** (e.g. `winget install --exact --id Erlang.ErlangOTP`).
+2. Download and run the official **RabbitMQ** Windows installer (`rabbitmq-server-<version>.exe`) from the [RabbitMQ releases page](https://github.com/rabbitmq/rabbitmq-server/releases/latest).
+3. Enable the management UI from an Administrator prompt (in RabbitMQ's `sbin` folder), then restart the service:
 ```bash
-wsl --install -d Ubuntu          # one-time, if you don't already have a WSL distro
-wsl -d Ubuntu -- sudo apt-get install -y rabbitmq-server
-wsl -d Ubuntu -- sudo rabbitmq-plugins enable rabbitmq_management
-wsl -d Ubuntu -- sudo service rabbitmq-server start
+set ERLANG_HOME=C:\Program Files\Erlang OTP
+rabbitmq-plugins enable rabbitmq_management
+net stop RabbitMQ && net start RabbitMQ
 ```
 
-WSL2 forwards `localhost` automatically, so the default connection string (`amqp://guest:guest@localhost:5672/`) reaches it from Windows. The RabbitMQ management UI is at `http://localhost:15672` (login `guest`/`guest`) — useful for watching the retry queue and dead-letter queue fill up live.
+**Option 2 — Docker:**
+```bash
+docker run -d --name rabbitmq -p 5672:5672 -p 15672:15672 rabbitmq:4-management
+```
 
-**Note:** if RabbitMQ stops responding after being idle for a while, it's a known WSL2 quirk (the lightweight VM can shut down when nothing's actively using it) rather than anything wrong with RabbitMQ itself — `wsl --shutdown` followed by starting the service again resolves it. Setting `vmIdleTimeout=-1` under `[wsl2]` in `%UserProfile%\.wslconfig` prevents it from happening again.
+The default connection string (`amqp://guest:guest@localhost:5672/`) connects directly to `localhost`. The RabbitMQ management UI is at `http://localhost:15672` (login `guest`/`guest`) — useful for watching the retry queue and dead-letter queue fill up live.
 
 If RabbitMQ isn't reachable, the API still starts — placing an order will fail until a connection is available, same "ready to connect, don't require it" approach used for SQL Server in every other project here.
 
@@ -90,6 +96,40 @@ dotnet test
 9 tests: the payment processor's three outcomes (immediate success, recovers after retries, permanently fails), the completion-checker regression test described above, an order that's already permanently failed never getting flipped back to completed, and API-level tests (order creation publishes the right event, 404 for an unknown order, clamping an out-of-range failure count).
 
 These run with the `Testing` environment: fully in-memory EF Core, and an `InMemoryEventBus` that records published events instead of connecting to a real broker — consistent with every other project here, no live RabbitMQ needed to run the suite. The consumers themselves (real RabbitMQ message handling) aren't started in tests; their actual processing logic is exactly what the processor unit tests exercise directly.
+
+## Tools, packages & software
+
+**Software & runtime**
+
+| Item | Version | Why it's used |
+|---|---|---|
+| .NET SDK / ASP.NET Core | `net10.0` | Builds and runs the API and background queue consumers |
+| SQL Server LocalDB | Local dev | Stores orders and the status of each independent consumer |
+| Erlang/OTP | `29.2` | Runtime required to run RabbitMQ natively on Windows |
+| RabbitMQ Server (with Management UI plugin) | `4.4.2` (or Docker `rabbitmq:4-management`) | Message broker handling exchanges, retry TTL queues, and the dead-letter queue (`5672` AMQP, `15672` web UI) |
+| `dotnet-ef` (local tool) | `10.0.1` | Creates and applies database migrations for this repo only (see `dotnet-tools.json`) |
+
+**Backend packages**
+
+| Package | Version | Why it's used |
+|---|---|---|
+| `RabbitMQ.Client` | `7.3.1` | Official .NET client for declaring exchanges/queues, publishing events, and consuming messages |
+| `Microsoft.EntityFrameworkCore.SqlServer` | `10.0.1` | Connects Entity Framework Core to SQL Server |
+| `Microsoft.EntityFrameworkCore.InMemory` | `10.0.1` | Used by `Program.cs` in the `Testing` environment so tests need no SQL Server |
+| `Microsoft.EntityFrameworkCore.Design` | `10.0.1` | Lets `dotnet-ef` generate migrations from our C# models |
+| `Swashbuckle.AspNetCore` | `11.0.1` | Serves Swagger UI for placing orders and checking consumer statuses |
+| `System.Security.Cryptography.Pkcs` | `9.0.23` | Explicit version pin for cryptographic support needed by SQL Server libraries |
+
+**Testing packages**
+
+| Package | Version | Why it's used |
+|---|---|---|
+| `xunit` | `2.9.3` | Runs processor unit tests, the completion-checker regression test, and API tests |
+| `xunit.runner.visualstudio` | `3.1.4` | Lets `dotnet test` and Visual Studio discover and run xUnit tests |
+| `Microsoft.NET.Test.Sdk` | `17.14.1` | Core test runner platform used by `dotnet test` |
+| `Microsoft.AspNetCore.Mvc.Testing` | `10.0.1` | Boots the real API in memory using `InMemoryEventBus` instead of a live broker |
+| `Microsoft.EntityFrameworkCore.InMemory` | `10.0.1` | Replaces SQL Server during tests so `dotnet test` needs no real database |
+| `coverlet.collector` | `6.0.4` | Collects code coverage data when running tests |
 
 ## Folder structure
 
